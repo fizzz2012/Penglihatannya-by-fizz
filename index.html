@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Thermal Hunter - Petak Umpet</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #0a0e14;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Segoe UI', sans-serif;
+        }
+        .container {
+            background: #141c26;
+            padding: 20px;
+            border-radius: 28px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.9);
+            max-width: 860px;
+            width: 100%;
+        }
+        .header {
+            display: flex;
+            justify-content: space-between;
+            color: #7a8fa8;
+            font-size: 14px;
+            padding: 0 6px 12px 6px;
+            border-bottom: 1px solid #25303e;
+        }
+        .badge {
+            background: #00c853;
+            color: #000;
+            padding: 2px 16px;
+            border-radius: 30px;
+            font-weight: bold;
+            font-size: 12px;
+            animation: blink 1.2s infinite;
+        }
+        @keyframes blink {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.3; }
+        }
+        video, canvas {
+            width: 100%;
+            border-radius: 16px;
+            background: #0b1017;
+            display: block;
+        }
+        video {
+            display: none;
+        }
+        canvas {
+            aspect-ratio: 4/3;
+            cursor: crosshair;
+        }
+        .controls {
+            display: flex;
+            gap: 14px;
+            margin-top: 16px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        .btn {
+            background: #1f2b38;
+            border: none;
+            color: #b6ccdf;
+            padding: 12px 28px;
+            border-radius: 40px;
+            font-weight: bold;
+            font-size: 15px;
+            cursor: pointer;
+            transition: 0.2s;
+            border: 1px solid #2f3f50;
+            flex: 1;
+            min-width: 120px;
+        }
+        .btn:hover {
+            background: #2d3e52;
+            color: #fff;
+            transform: scale(1.02);
+        }
+        .btn.primary {
+            background: #d84315;
+            border-color: #ff6d00;
+            color: #fff;
+        }
+        .btn.primary:hover {
+            background: #bf360c;
+        }
+        .info {
+            color: #8aa3b8;
+            font-size: 13px;
+            text-align: center;
+            margin-top: 14px;
+            padding: 10px;
+            background: #0f171f;
+            border-radius: 40px;
+            border: 1px solid #1f2d3a;
+        }
+        .info strong {
+            color: #ffab40;
+        }
+        .status-dot {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            background: #ff1744;
+            margin-right: 6px;
+            animation: blink 0.8s infinite;
+        }
+        .status-dot.green {
+            background: #00e676;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="header">
+        <span>🔴 THERMAL HUNTER</span>
+        <span class="badge">● LIVE</span>
+        <span id="fpsDisplay">30 FPS</span>
+    </div>
+
+    <canvas id="thermalCanvas" width="640" height="480"></canvas>
+
+    <div class="controls">
+        <button class="btn primary" id="startBtn">▶ START</button>
+        <button class="btn" id="toggleEffectBtn">🌡️ Mode Thermal</button>
+        <button class="btn" id="resetBtn">⟲ Reset</button>
+    </div>
+
+    <div class="info" id="statusInfo">
+        <span class="status-dot" id="statusDot"></span>
+        <span id="statusText">Tekan START untuk aktifkan kamera</span>
+        &nbsp;|&nbsp; <strong id="humanCount">0</strong> target panas terdeteksi
+    </div>
+</div>
+
+<video id="video" autoplay playsinline></video>
+
+<script>
+    (function() {
+        const canvas = document.getElementById('thermalCanvas');
+        const ctx = canvas.getContext('2d');
+        const video = document.getElementById('video');
+        const startBtn = document.getElementById('startBtn');
+        const toggleBtn = document.getElementById('toggleEffectBtn');
+        const resetBtn = document.getElementById('resetBtn');
+        const statusText = document.getElementById('statusText');
+        const statusDot = document.getElementById('statusDot');
+        const humanCount = document.getElementById('humanCount');
+        const fpsDisplay = document.getElementById('fpsDisplay');
+
+        let stream = null;
+        let isRunning = false;
+        let effectMode = 'thermal'; // 'thermal' atau 'normal'
+        let animationId = null;
+        let frameCount = 0;
+        let lastFpsUpdate = Date.now();
+
+        // === DETEKSI "PANAS" (based on brightness + warna merah) ===
+        function detectHeat(imageData, width, height) {
+            const data = imageData.data;
+            const hotZones = [];
+            const step = 4; // scanning step buat performa
+
+            for (let y = 0; y < height; y += step) {
+                for (let x = 0; x < width; x += step) {
+                    const idx = (y * width + x) * 4;
+                    const r = data[idx];
+                    const g = data[idx + 1];
+                    const b = data[idx + 2];
+
+                    // DETEKSI: warna kemerahan + cerah = panas (kulit / lampu)
+                    const isHot = (r > 120 && r > g * 1.3 && r > b * 1.3 && r > 80);
+                    if (isHot) {
+                        hotZones.push({ x, y, r: r, g: g, b: b });
+                    }
+                }
+            }
+
+            // CLUSTERING sederhana: cari titik pusat kerumunan
+            if (hotZones.length < 10) return [];
+
+            const clusters = [];
+            const threshold = 35;
+
+            for (let p of hotZones) {
+                let added = false;
+                for (let c of clusters) {
+                    const dx = p.x - c.cx;
+                    const dy = p.y - c.cy;
+                    if (Math.hypot(dx, dy) < threshold) {
+                        c.cx = (c.cx * c.count + p.x) / (c.count + 1);
+                        c.cy = (c.cy * c.count + p.y) / (c.count + 1);
+                        c.count++;
+                        added = true;
+                        break;
+                    }
+                }
+                if (!added) {
+                    clusters.push({ cx: p.x, cy: p.y, count: 1 });
+                }
+            }
+
+            // Filter cluster yang cukup besar (bukan noise)
+            return clusters.filter(c => c.count > 8).map(c => ({
+                x: c.cx,
+                y: c.cy,
+                radius: Math.min(30, 10 + Math.sqrt(c.count) * 1.5)
+            }));
+        }
+
+        // === RENDER ===
+        function drawFrame() {
+            if (!isRunning) return;
+
+            // Capture dari video
+            if (video.readyState >= 2) {
+                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+                // Ambil pixel data
+                const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                const data = imageData.data;
+
+                if (effectMode === 'thermal') {
+                    // === EFEK THERMAL (palet warna) ===
+                    for (let i = 0; i < data.length; i += 4) {
+                        const r = data[i];
+                        const g = data[i + 1];
+                        const b = data[i + 2];
+                        const brightness = (r + g + b) / 3;
+
+                        // Simulasi thermal: merah = panas, biru = dingin
+                        let newR, newG, newB;
+                        if (brightness > 130) {
+                            // Panas → oranye / kuning
+                            const intensity = (brightness - 130) / 125;
+                            newR = 255;
+                            newG = 80 + 175 * intensity;
+                            newB = 20;
+                        } else if (brightness > 70) {
+                            // Sedang → hijau / kuning
+                            const t = (brightness - 70) / 60;
+                            newR = 100 + 155 * t;
+                            newG = 180 + 75 * t;
+                            newB = 30;
+                        } else {
+                            // Dingin → biru tua / hitam
+                            const t = brightness / 70;
+                            newR = 10 + 30 * t;
+                            newG = 20 + 60 * t;
+                            newB = 80 + 120 * t;
+                        }
+
+                        data[i] = Math.min(255, newR);
+                        data[i + 1] = Math.min(255, newG);
+                        data[i + 2] = Math.min(255, newB);
+                    }
+                    ctx.putImageData(imageData, 0, 0);
+
+                    // === DETEKSI MANUSIA (dari data ASLI sebelum di-thermal) ===
+                    // Kita detect dari data asli yang sudah disimpan
+                    const originalData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+                    const hotSpots = detectHeat(originalData, canvas.width, canvas.height);
+
+                    // Gambar bounding box & label
+                    for (let spot of hotSpots) {
+                        const x = spot.x - spot.radius;
+                        const y = spot.y - spot.radius;
+                        const size = spot.radius * 2;
+
+                        // Glow merah
+                        const grad = ctx.createRadialGradient(spot.x, spot.y, 2, spot.x, spot.y, spot.radius * 2);
+                        grad.addColorStop(0, 'rgba(255, 50, 0, 0.5)');
+                        grad.addColorStop(1, 'rgba(255, 0, 0, 0)');
+                        ctx.fillStyle = grad;
+                        ctx.beginPath();
+                        ctx.arc(spot.x, spot.y, spot.radius * 2, 0, Math.PI * 2);
+                        ctx.fill();
+
+                        // Bounding box
+                        ctx.strokeStyle = '#ff1744';
+                        ctx.lineWidth = 3;
+                        ctx.shadowColor = '#ff1744';
+                        ctx.shadowBlur = 20;
+                        ctx.strokeRect(x, y, size, size);
+                        ctx.shadowBlur = 0;
+
+                        // Label
+                        ctx.fillStyle = '#ff1744';
+                        ctx.font = 'bold 16px monospace';
+                        ctx.fillText('🔴 MANUSIA', x, y - 10);
+
+                        // Count
+                        humanCount.textContent = hotSpots.length;
+                    }
+
+                    if (hotSpots.length === 0) {
+                        humanCount.textContent = '0';
+                    }
+
+                } else {
+                    // Mode NORMAL (tanpa efek thermal)
+                    ctx.putImageData(imageData, 0, 0);
+                    humanCount.textContent = '⚠️ nonaktif';
+                }
+
+                // FPS counter
+                frameCount++;
+                const now = Date.now();
+                if (now - lastFpsUpdate > 1000) {
+                    fpsDisplay.textContent = `${frameCount} FPS`;
+                    frameCount = 0;
+                    lastFpsUpdate = now;
+                }
+            }
+
+            animationId = requestAnimationFrame(drawFrame);
+        }
+
+        // === START KAMERA ===
+        async function startCamera() {
+            try {
+                if (stream) {
+                    stream.getTracks().forEach(t => t.stop());
+                }
+                stream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment', width: 640, height: 480 }
+                });
+                video.srcObject = stream;
+                await video.play();
+
+                isRunning = true;
+                statusText.textContent = '🔴 Kamera aktif - mendeteksi panas...';
+                statusDot.className = 'status-dot green';
+                startBtn.textContent = '⏹ STOP';
+                startBtn.className = 'btn primary';
+
+                if (animationId) cancelAnimationFrame(animationId);
+                drawFrame();
+
+            } catch (err) {
+                alert('Gagal akses kamera!\nPastikan izin kamera diberikan.\nError: ' + err.message);
+                statusText.textContent = '❌ Kamera gagal diakses';
+                statusDot.className = 'status-dot';
+            }
+        }
+
+        function stopCamera() {
+            isRunning = false;
+            if (animationId) {
+                cancelAnimationFrame(animationId);
+                animationId = null;
+            }
+            if (stream) {
+                stream.getTracks().forEach(t => t.stop());
+                stream = null;
+            }
+            video.srcObject = null;
+            statusText.textContent = '⏹ Kamera dihentikan';
+            statusDot.className = 'status-dot';
+            startBtn.textContent = '▶ START';
+            startBtn.className = 'btn primary';
+            humanCount.textContent = '0';
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#0b1017';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillStyle = '#4a607a';
+            ctx.font = '20px sans-serif';
+            ctx.fillText('📷 Kamera off', 240, 240);
+        }
+
+        // === EVENT LISTENERS ===
+        startBtn.addEventListener('click', () => {
+            if (isRunning) {
+                stopCamera();
+            } else {
+                startCamera();
+            }
+        });
+
+        toggleBtn.addEventListener('click', () => {
+            if (effectMode === 'thermal') {
+                effectMode = 'normal';
+                toggleBtn.textContent = '🔥 Aktifkan Thermal';
+                toggleBtn.style.background = '#2d3e52';
+                statusText.textContent = '🌿 Mode normal (tanpa deteksi)';
+            } else {
+                effectMode = 'thermal';
+                toggleBtn.textContent = '🌡️ Mode Thermal';
+                toggleBtn.style.background = '#1f2b38';
+                statusText.textContent = '🔥 Mode thermal aktif';
+            }
+        });
+
+        resetBtn.addEventListener('click', () => {
+            if (isRunning) {
+                stopCamera();
+                setTimeout(startCamera, 300);
+            }
+        });
+
+        // Inisialisasi tampilan awal
+        ctx.fillStyle = '#0b1017';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#4a607a';
+        ctx.font = '20px sans-serif';
+        ctx.fillText('📷 Tekan START untuk main', 200, 240);
+
+        statusText.textContent = 'Tekan START untuk aktifkan kamera';
+        statusDot.className = 'status-dot';
+
+        console.log('🔥 Thermal Hunter siap!');
+        console.log('📌 Cara pakai:');
+        console.log('1. Tekan START');
+        console.log('2. Arahkan kamera ke teman yang sembunyi');
+        console.log('3. Area kulit / tubuh akan terdeteksi sebagai "panas"');
+        console.log('4. Mode Thermal akan menyorotinya dengan kotak merah');
+    })();
+</script>
+</body>
+  </html>
